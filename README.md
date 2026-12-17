@@ -1,0 +1,43 @@
+# AudioSnap
+**A Windows audio control room from Degenerate Apps.**
+
+AudioSnap puts playback devices, microphones, Windows default roles, and custom EQ
+in one place. The first preview is intentionally read-only on live audio devices.
+It does not change your default endpoint or apply scene levels automatically.
+
+![AudioSnap Devices view using two synthetic endpoints](docs/images/device-inventory-fixture.png)
+
+*Rendered from the app with synthetic devices; no real hardware information is shown.*
+
+## What's in the preview
+
+- **Devices:** on-demand Windows inventory of playback and recording endpoints.
+  See current level, mute, and Console/Multimedia/Communications defaults. Open
+  Windows Sound Settings explicitly when you want to change a route.
+- **Scenes:** build an in-memory list of exact level and mute targets, then review
+  the proposed differences. Offline or ambiguous targets stop the preview.
+- **EQ:** edit graphic or parametric settings, inspect a DSP-based response curve,
+  estimate sample peaks and clipping from a chosen WAV without playing it, and
+  export an EQ preset. This is offline analysis, not live system EQ.
+
+AudioSnap doesn't install a service or driver, change startup settings, capture
+the microphone, or send device information or media anywhere. It doesn't
+integrate with DegenHub. Opening Windows Sound Settings hands control back to Windows.
+Scene drafts aren't saved across sessions in this preview.
+
+## Try it
+
+Requires Windows 11 x64. Extract the portable release ZIP to a normal folder and
+start `AudioSnap.exe`. Keep the accompanying files next to the executable.
+The package includes the .NET runtime; there is no installer or separate
+runtime download. Check the exact release notes for its SHA-256 and provenance.
+The executable is not Authenticode-signed and may show an unknown-publisher warning.
+
+## Build and test
+
+The repository pins its .NET SDK in `global.json` and NuGet dependencies in
+versioned lockfiles. CI builds and tests on hosted Windows before running the
+extracted portable executable through its no-window, no-audio smoke path.
+The UI checks use an isolated sample backend; they do not open your audio devices.
+
+For component notices, see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

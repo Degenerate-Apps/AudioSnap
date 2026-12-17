@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+ <PropertyGroup><OutputType>WinExe</OutputType><AssemblyName>AudioSnap</AssemblyName><Version>0.1.0</Version><ApplicationIcon>Assets/AudioSnap-App.ico</ApplicationIcon><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><RestorePackagesWithLockFile>true</RestorePackagesWithLockFile></PropertyGroup>
+ <PropertyGroup Condition="'$(AudioSnapPortableRestore)' == 'true'">
+   <NuGetLockFilePath>$(MSBuildProjectDirectory)/packages.win-x64.lock.json</NuGetLockFilePath>
+   <RuntimeIdentifiers>linux-x64;win-x64</RuntimeIdentifiers>
+ </PropertyGroup>
+ <ItemGroup>
+   <ProjectReference Include="../AudioSnap.Core/AudioSnap.Core.csproj" />
+   <ProjectReference Include="../AudioSnap.Windows/AudioSnap.Windows.csproj" />
+   <ProjectReference Include="../AudioSnap.Dsp/AudioSnap.Dsp.csproj" />
+   <InternalsVisibleTo Include="AudioSnap.UiChecks" />
+   <AvaloniaResource Include="Assets/AudioSnap-App.png" />
+   <AvaloniaResource Include="Assets/AudioSnap-App.ico" />
+   <PackageReference Include="Avalonia.Desktop" Version="12.1.5" />
+   <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.5" />
+   <PackageReference Include="Avalonia.Fonts.Inter" Version="12.1.5" />
+ </ItemGroup>
+</Project>

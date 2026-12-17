@@ -1,0 +1,137 @@
+name: Windows checks and portable staging
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: 'true'
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
+        with:
+          global-json-file: global.json
+      - name: Build, test and smoke the staged portable package
+        shell: pwsh
+        run: ./build/Stage-WindowsPortable.ps1
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: audiosnap-win-x64
+          path: |
+            ${{ runner.temp }}/audiosnap-stage/out/AudioSnap-*-Portable-win-x64.zip
+            ${{ runner.temp }}/audiosnap-stage/out/SHA256SUMS.txt
+            ${{ runner.temp }}/audiosnap-stage/out/smoke.json
+            ${{ runner.temp }}/audiosnap-stage/out/build-info.txt
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+  attest-public-tag:
+    needs: windows
+    if: >-
+      github.event_name == 'push' &&
+      github.ref_type == 'tag' &&
+      toJSON(github.event.repository.private) == 'false' &&
+      github.repository == 'Degenerate-Apps/AudioSnap'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      # Same run only: do not specify a different repository, run ID, or access token.
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: audiosnap-win-x64
+          path: ${{ runner.temp }}/audiosnap-attest
+      - name: Verify exact public tag, selected build, and ZIP bytes
+        id: verify
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          if ($env:GITHUB_REPOSITORY -cne 'Degenerate-Apps/AudioSnap' -or $env:GITHUB_EVENT_NAME -cne 'push' -or
+              $env:GITHUB_REF_TYPE -cne 'tag' -or $env:GITHUB_REF -cne "refs/tags/$env:GITHUB_REF_NAME" -or
+              $env:GITHUB_REF_NAME -cnotmatch '\Av((?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5}))\z' -or
+              $env:GITHUB_SHA -cnotmatch '\A[0-9a-f]{40}\z' -or $env:GITHUB_RUN_ID -cnotmatch '\A[0-9]+\z') {
+            throw 'Attestation requires the exact supported tag-push context.'
+          }
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $api = 'https://api.github.com/repos/Degenerate-Apps/AudioSnap'
+          $headers = @{ 'User-Agent' = 'AudioSnap-attestation'; 'Accept' = 'application/vnd.github+json' }
+          function Get-Public([string]$uri) {
+            Invoke-RestMethod -Method Get -Uri $uri -Headers $headers -MaximumRedirection 0 -TimeoutSec 20
+          }
+          $repo = Get-Public $api
+          if ($repo.full_name -cne 'Degenerate-Apps/AudioSnap' -or $repo.private -isnot [bool] -or $repo.private -or $repo.default_branch -cne 'main') {
+            throw 'Attestation requires the public canonical repository and main branch.'
+          }
+          $tag = Get-Public "$api/git/ref/tags/$env:GITHUB_REF_NAME"
+          if ($tag.ref -cne $env:GITHUB_REF -or $tag.object.sha -cnotmatch '\A[0-9a-f]{40}\z' -or $tag.object.type -cnotin @('tag','commit')) {
+            throw 'Public tag reference did not match the attestation event.'
+          }
+          $target = $tag.object
+          if ($target.type -ceq 'tag') {
+            $annotated = Get-Public "$api/git/tags/$($target.sha)"
+            if ($annotated.tag -cne $env:GITHUB_REF_NAME) { throw 'Annotated tag has the wrong name.' }
+            $target = $annotated.object
+          }
+          $main = Get-Public "$api/git/ref/heads/main"
+          if ($target.type -cne 'commit' -or $target.sha -cne $env:GITHUB_SHA -or $main.ref -cne 'refs/heads/main' -or
+              $main.object.type -cne 'commit' -or $main.object.sha -cne $env:GITHUB_SHA) {
+            throw 'Expected exact tag and public main to reference the checked and reviewed source SHA.'
+          }
+
+          $stage = Join-Path $env:RUNNER_TEMP 'audiosnap-attest'
+          $zipName = "AudioSnap-$version-Portable-win-x64.zip"
+          $expected = @($zipName, 'SHA256SUMS.txt', 'smoke.json', 'build-info.txt')
+          $entries = @(Get-ChildItem -LiteralPath $stage -Force)
+          if ($entries.Count -ne $expected.Count) { throw 'Unexpected artifact entries.' }
+          foreach ($entry in $entries) {
+            if ($entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $entry.Name -cnotin $expected) {
+              throw 'Unexpected non-file, linked, or wrongly named artifact entry.'
+            }
+          }
+          $sumPath = Join-Path $stage 'SHA256SUMS.txt'
+          $infoPath = Join-Path $stage 'build-info.txt'
+          $zip = Join-Path $stage $zipName
+          if ((Get-Item -LiteralPath $zip).Length -le 0 -or (Get-Item -LiteralPath $sumPath).Length -gt 512 -or
+              (Get-Item -LiteralPath $infoPath).Length -gt 2048) { throw 'Unexpected artifact size.' }
+          $checksum = [IO.File]::ReadAllText($sumPath)
+          $line = [regex]::Match($checksum, '\A([0-9a-f]{64})  ' + [regex]::Escape($zipName) + '\r?\n\z')
+          $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if (-not $line.Success -or $line.Groups[1].Value -cne $actual) { throw 'ZIP digest did not match its exact checksum record.' }
+          $info = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+          foreach ($record in [IO.File]::ReadAllLines($infoPath)) {
+            $parts = [regex]::Match($record, '\A([a-z][a-z0-9_-]*)=([^\p{C}]+)\z')
+            if (-not $parts.Success -or -not $info.TryAdd($parts.Groups[1].Value, $parts.Groups[2].Value)) {
+              throw 'Malformed or repeated build-info record.'
+            }
+          }
+          $expectedInfo = @{ source = $env:GITHUB_SHA; 'tag-or-ref' = $env:GITHUB_REF; run = $env:GITHUB_RUN_ID; sdk = '10.0.405'; zip_sha256 = $actual }
+          if ($info.Count -ne $expectedInfo.Count) { throw 'Unexpected build-info fields.' }
+          foreach ($key in $expectedInfo.Keys) {
+            if (-not $info.ContainsKey($key) -or $info[$key] -cne $expectedInfo[$key]) { throw "Mismatched build-info: $key." }
+          }
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "name=$zipName","digest=sha256:$actual"
+          Write-Host "Verified $zipName for $env:GITHUB_REF at $env:GITHUB_SHA, run $env:GITHUB_RUN_ID."
+      - name: Attest verified portable digest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.verify.outputs.name }}
+          subject-digest: ${{ steps.verify.outputs.digest }}
+          push-to-registry: false
+          create-storage-record: false

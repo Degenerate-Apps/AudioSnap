@@ -2,7 +2,7 @@
  <PropertyGroup><OutputType>WinExe</OutputType><AssemblyName>AudioSnap</AssemblyName><Version>0.1.0</Version><ApplicationIcon>Assets/AudioSnap-App.ico</ApplicationIcon><TargetFramework>net10.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><RestorePackagesWithLockFile>true</RestorePackagesWithLockFile></PropertyGroup>
  <PropertyGroup Condition="'$(AudioSnapPortableRestore)' == 'true'">
    <NuGetLockFilePath>$(MSBuildProjectDirectory)/packages.win-x64.lock.json</NuGetLockFilePath>
-   <RuntimeIdentifiers>linux-x64;win-x64</RuntimeIdentifiers>
+   <NuGetLockFilePath Condition="'$(OS)' != 'Windows_NT'">$(MSBuildProjectDirectory)/packages.portable-cross.lock.json</NuGetLockFilePath>
  </PropertyGroup>
  <ItemGroup>
    <ProjectReference Include="../AudioSnap.Core/AudioSnap.Core.csproj" />

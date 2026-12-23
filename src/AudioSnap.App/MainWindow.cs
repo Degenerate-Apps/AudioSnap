@@ -13,9 +13,8 @@ namespace AudioSnap.App;
 public sealed partial class MainWindow : Window
 {
     private static IBrush B(string c) => new SolidColorBrush(Color.Parse(c));
-    private static readonly IBrush CanvasColor=B("#111316"), Rail=B("#181B20"), Surface=B("#1D2127"),
-        Edge=B("#393F47"), Ink=B("#F2F3F2"), Muted=B("#AFB6C1"), Gold=B("#F1BC66"), Teal=B("#83DAC5"),
-        Warn=B("#FFAE94"), Field=B("#242931");
+    private readonly SolidColorBrush CanvasColor=new(), Rail=new(), Surface=new(), Edge=new(), Ink=new(), Muted=new(),
+        Gold=new(), Teal=new(), Warn=new(), Field=new(), AccentSurface=new(), AccentInk=new(), Hover=new(), Selection=new();
     private readonly DemoSession sample = new();
     private readonly bool designPreview;
     private readonly ContentControl pageHost = new();
@@ -28,42 +27,67 @@ public sealed partial class MainWindow : Window
     private readonly double[] graphGains = [0,-1,0,0,2,2.5,0.5,0,-1,0];
     private int eqRevision;
     private string? eqStatus;
-    private bool analyzing;
+    private CancellationTokenSource? auditionCancellation;
+    private bool analyzing, presetBusy;
+    private string graphicPresetName="AudioSnap Graphic", parametricPresetName="AudioSnap Parametric";
+    private PendingPresetImport? pendingPresetImport;
     private readonly double[] paramGains = [1,2.5,-1];
     private readonly double[] freqs=[80,1000,8000], widths=[.707,1,.707];
 
-    public MainWindow():this(false){}
-    internal MainWindow(bool samplePreview,IAudioBackend? testBackend=null)
+    public MainWindow():this(false, appearancePath: Appearance.ProfilePath){}
+    internal MainWindow(bool samplePreview,IAudioBackend? testBackend=null,string? appearancePath=null, Func<bool>? contrastOverride=null,
+        Func<Version,bool,CancellationToken,Task<UpdateCheck>>? updateCheck=null, Func<Uri,Task<bool>>? openUri=null)
     {
+        checkUpdates=updateCheck??CheckOfficialUpdatesAsync;
+        openUpdateLink=openUri??(uri=>Launcher.LaunchUriAsync(uri));
+        this.appearancePath=appearancePath;
+        highContrast=contrastOverride??Appearance.WindowsContrast;
+        (savedAppearance,appearanceMessage)=Appearance.Read(appearancePath);
+        draftAppearance=savedAppearance;
         designPreview=samplePreview;
+        ApplyAppearance();
         if(!samplePreview)ConfigureNative(testBackend);
         Title=designPreview?"AudioSnap — Design preview":"AudioSnap"; Width=1070; Height=720; MinWidth=680; MinHeight=480;
-        Background=CanvasColor; Foreground=Ink; FontFamily=App.Interface;
+        Background=CanvasColor; Foreground=Ink;
         Icon=new WindowIcon(AssetLoader.Open(new Uri("avares://AudioSnap/Assets/AudioSnap-App.ico")));
         using var logoStream=AssetLoader.Open(new Uri("avares://AudioSnap/Assets/AudioSnap-App.png"));
         var logo=new Image{Source=new Bitmap(logoStream),Width=62,Height=62,HorizontalAlignment=HorizontalAlignment.Left};
         AutomationProperties.SetName(logo,"Patch wearing gold headphones");
         var shell=new Grid { ColumnDefinitions=new("172,*"), ClipToBounds=true };
-        var rail=Stack(8,logo,
-            T("AUDIO",16,Gold,FontWeight.Bold), T("SNAP",30,Ink,FontWeight.Bold),
-            T("CONTROL ROOM",10,Muted,FontWeight.SemiBold), Spacer(17), T("WORKSPACE",10,Muted,FontWeight.SemiBold));
-        foreach(var (id,label) in new [] {("Scenes","01   Scenes"),("Devices","02   Devices"),("EQ","03   EQ")})
+        var rail=Stack(5,logo,
+            T("AudioSnap",20,Ink,FontWeight.Bold), T("Degenerate Apps",11,Muted), Spacer(8), T("WORKSPACE",10,Muted,FontWeight.SemiBold));
+        foreach(var (id,label) in new [] {("Scenes","Scenes"),("Devices","Devices"),("EQ","EQ"),("Settings","Settings"),("Appearance","Appearance"),("Updates","Updates"),("Help","Help & About")})
         {
+            if(id=="Settings")rail.Children.Add(T("APP",10,Muted,FontWeight.SemiBold));
             var button=Button(id+"Nav",label,()=>Open(id),full:true,automation:id);
+            button.MinHeight=30;
+            button.Padding=new Thickness(8,4);
             nav.Add(id,button);rail.Children.Add(button);
         }
-        rail.Children.Add(Spacer(16));
         rail.Children.Add(Pill(designPreview?"◉  SAMPLE MODE":"◉  LOCAL AUDIO",Gold));
-        rail.Children.Add(T(designPreview?"No Windows devices are connected to this preview.":"No network, background listening, or automatic playback.",11,Muted));
-        shell.Children.Add(new Border { Background=Rail,BorderBrush=Edge,BorderThickness=new Thickness(0,0,1,0),Padding=new Thickness(16,22),Child=rail });
-        var frame=new Grid { RowDefinitions=new("Auto,*") };
+        rail.Children.Add(T(designPreview?"No Windows devices are connected to this preview.":"No background listening or automatic playback.",11,Muted));
+        shell.Children.Add(new Border { Background=Rail,BorderBrush=Edge,BorderThickness=new Thickness(0,0,1,0),Padding=new Thickness(12,14),Child=new ScrollViewer{Padding=new Thickness(0,0,5,0),Content=rail,HorizontalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled} });
+        var frame=new Grid { RowDefinitions=new("Auto,*,Auto") };
         frame.Children.Add(new Border{Padding=new Thickness(20,13),BorderBrush=Edge,BorderThickness=new Thickness(0,0,0,1),
             Child=Stack(2,T("DEGENERATE APPS  /  AUDIO UTILITIES",11,Gold,FontWeight.SemiBold),
                 T(designPreview?"Design preview • simulated levels only • no audio playback":"Scenes, endpoint inventory, and offline equalizer",11,Muted))});
-        var scroll=new ScrollViewer{Content=pageHost,HorizontalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled};
-        Grid.SetRow(scroll,1);frame.Children.Add(scroll);Grid.SetColumn(frame,1);shell.Children.Add(frame);
+        pageScroll=new ScrollViewer{Name="PageScroll",Content=pageHost,HorizontalScrollBarVisibility=Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled};
+        var scroll=pageScroll;
+        var backgroundLayer=new Grid();
+        backgroundLayer.Children.Add(artImage);
+        backgroundLayer.Children.Add(new Border {Background=CanvasColor,Opacity=.89,IsHitTestVisible=false});
+        backgroundLayer.Children.Add(frame);
+        Grid.SetColumn(backgroundLayer,1);
+        shell.Children.Add(backgroundLayer);
+        Grid.SetRow(appearanceFooter,2);frame.Children.Add(appearanceFooter);
+        Grid.SetRow(scroll,1);frame.Children.Add(scroll);
         Content=shell;
         SizeChanged+=(_,_)=>shell.ColumnDefinitions[0].Width=new GridLength(Bounds.Width<800?144:172);
+        Activated+=(_,_)=>ApplyAppearance();
+        var platform=Application.Current?.PlatformSettings;
+        if(platform is not null)platform.ColorValuesChanged+=OnPlatformColors;
+        Closed+=(_,_)=>{if(platform is not null)platform.ColorValuesChanged-=OnPlatformColors;foreach(var image in artCache.Values)image.Dispose();};
+        Closed+=(_,_)=>{updateWindowClosed=true; updateRequest?.Cancel();};
         Open(designPreview?"Scenes":"Devices");
     }
 
@@ -73,10 +97,18 @@ public sealed partial class MainWindow : Window
         foreach(var (name,button) in nav)
         {
             button.Background=name==id?Field:Rail;
-            button.Foreground=name==id?Gold:Muted;
-            button.BorderBrush=name==id?Gold:Edge;
+            button.Foreground=name==id?Ink:Muted;
+            button.BorderBrush=name==id?AccentSurface:Edge;
         }
-        pageHost.Content=id switch { "Devices"=>designPreview?DevicesPage():LiveDevicesPage(), "EQ"=>EqPage(), _=>designPreview?ScenesPage():LiveScenesPage() };
+        appearanceFooter.IsVisible=id=="Appearance";
+        if(id=="Appearance"){appearanceFooter.Child=BuildAppearanceFooter();}
+        pageHost.Content=id switch
+        {
+            "Devices"=>designPreview?DevicesPage():LiveDevicesPage(), "EQ"=>EqPage(),
+            "Settings"=>SettingsPage(), "Appearance"=>AppearancePage(), "Updates"=>UpdatesPage(), "Help"=>HelpPage(),
+            _=>designPreview?ScenesPage():LiveScenesPage()
+        };
+        pageScroll.Offset=default;
     }
 
     private Control ScenesPage()
@@ -91,7 +123,7 @@ public sealed partial class MainWindow : Window
             var row=Stack(3,T(item.Symbol+"   "+item.Name,14,Ink,FontWeight.SemiBold),T(item.Detail,11,Muted));
             var btn=Button("Scene"+item.Symbol,row,()=>{scene=chosen;plan=null;activity=null;Open("Scenes");Focus("Scene"+chosen.Symbol);},
                 full:true,automation:item.Name);
-            btn.BorderBrush=item==scene?Gold:Edge;btn.Background=item==scene?Field:Surface;
+            btn.BorderBrush=item==scene?AccentSurface:Edge;btn.Background=item==scene?Field:Surface;
             pick.Children.Add(btn);
         }
         pick.Children.Add(T("Scenes in this preview adjust sample volume and mute. Output or input routing is not changed.",11,Muted));
@@ -117,7 +149,7 @@ public sealed partial class MainWindow : Window
         return content;
     }
 
-    private static Control DeviceChange(Change c)
+    private Control DeviceChange(Change c)
     {
         var delta="Volume  "+c.Before.Volume+"%  →  "+c.After.Volume+"%";
         var mute="Mute  "+(c.Before.Muted?"On":"Off")+"  →  "+(c.After.Muted?"On":"Off");
@@ -148,11 +180,12 @@ public sealed partial class MainWindow : Window
     private Control EqPage()
     {
         var content=Page("EQ","Shape a draft, not your system.",
-            "Edit the DSP response, analyze a selected WAV, or save EQ data. No sound is played.");
+            "Edit the DSP response, analyze a WAV, or export a short A/B audition WAV. No in-app playback or system audio changes.");
+        var editorMode=parametric;
         var bands=parametric?paramGains:graphGains;
         var heading=Wrap(
-            Button("GraphicMode","Graphic",()=>{parametric=false;eqRevision++;eqStatus=null;Open("EQ");Focus("GraphicMode");},accent:!parametric),
-            Button("ParametricMode","Parametric",()=>{parametric=true;eqRevision++;eqStatus=null;Open("EQ");Focus("ParametricMode");},accent:parametric));
+            Button("GraphicMode","Graphic",()=>{parametric=false;eqRevision++;pendingPresetImport=null;eqStatus=null;Open("EQ");Focus("GraphicMode");},accent:!parametric),
+            Button("ParametricMode","Parametric",()=>{parametric=true;eqRevision++;pendingPresetImport=null;eqStatus=null;Open("EQ");Focus("ParametricMode");},accent:parametric));
         var peak=T("",11,Muted);peak.Name="EqLevels";
         var line=new Polyline { Stroke=Teal,StrokeThickness=2.4 };
         var chart=new Canvas{Width=490,Height=85};
@@ -173,11 +206,23 @@ public sealed partial class MainWindow : Window
             }).ToList();
             peak.Text=bypass?"BYPASS · Flat response":"DSP MODEL · 48 kHz · predicted peak boost "+processor.EstimateBoostDb().ToString("+0.0;-0.0;0.0")+" dB";
         }
-        void Changed(){eqRevision++;eqStatus=null;Curve();}
+        var importPanel=Stack(6);
+        void Changed(){eqRevision++;eqStatus=null;pendingPresetImport=null;importPanel.IsVisible=false;Curve();}
         var scope=Stack(6,T("DRAFT RESPONSE",11,Gold,FontWeight.SemiBold),
             new Viewbox{Stretch=Stretch.Fill,Height=92,Child=chart},peak);
         content.Children.Add(Card(Stack(8,heading,Card(scope,CanvasColor))));
         var controls=Stack(6,T("DRAFT CONTROLS",11,Gold,FontWeight.SemiBold));
+        var files=Stack(6,T("PRESET & OFFLINE AUDITION",11,Gold,FontWeight.SemiBold));
+        var named=new TextBox{Name="EqPresetName",Text=parametric?parametricPresetName:graphicPresetName,
+            MaxLength=EqLimits.MaxNameLength,MinWidth=210,HorizontalAlignment=HorizontalAlignment.Left,Background=Field,Foreground=Ink};
+        AutomationProperties.SetName(named,"EQ preset name");
+        named.TextChanged+=(_,_)=>{
+            string next=named.Text??"";
+            if(parametric!=editorMode||next==(editorMode?parametricPresetName:graphicPresetName))return;
+            if(editorMode)parametricPresetName=next;else graphicPresetName=next;
+            Changed();
+        };
+        files.Children.Add(Stack(3,T("Preset name",11,Muted),named));
         var pre=Number("Preamp","Preamp (dB)",-12,6,0.5,preamp,d=>{preamp=d;Changed();});controls.Children.Add(pre);
         var numericNames=parametric?new[]{"Low shelf","Presence bell","High shelf"}:GraphicEq.FrequenciesHz.Select(h=>h>=1000?(h/1000).ToString("0.#")+" kHz":h.ToString("0.##")+" Hz").ToArray();
         for(int index=0;index<bands.Length;index++)
@@ -192,22 +237,37 @@ public sealed partial class MainWindow : Window
             controls.Children.Add(row);
         }
         var bypassControl=new CheckBox{Name="EqBypass",Content="Bypass (drawing only)",IsChecked=bypass,Foreground=Ink};
-        bypassControl.IsCheckedChanged+=(_,_)=>{bypass=bypassControl.IsChecked==true;Changed();};
-        controls.Children.Add(Wrap(bypassControl,DoButton("Audition","Audition unavailable",false,()=>{})));
-        controls.Children.Add(Wrap(DoButton("AnalyzeWav",analyzing?"Analyzing…":"Analyze WAV",!analyzing,async()=>await InspectWavAsync()),
-            Button("ExportEq","Export EQ preset",async()=>await ExportEqAsync())));
-        if(eqStatus is not null)controls.Children.Add(Status("EqFeedback",eqStatus));
-        controls.Children.Add(T("Analysis reads up to the first 30 seconds for peak and clipping estimates. Playback audition is not available in this build.",11,Muted));
-        content.Children.Add(Card(controls));Curve();
+        bypassControl.IsCheckedChanged+=(_,_)=>{var next=bypassControl.IsChecked==true;if(next==bypass)return;bypass=next;Changed();};
+        files.Children.Add(Wrap(bypassControl,DoButton("Audition",analyzing?"Working…":"Export A/B WAV",!designPreview&&!analyzing&&!presetBusy,async()=>await ExportAuditionAsync())));
+        if(auditionCancellation is not null)files.Children.Add(Button("CancelAudition","Cancel A/B export",()=>auditionCancellation?.Cancel()));
+        files.Children.Add(Wrap(DoButton("AnalyzeWav",analyzing?"Analyzing…":"Analyze WAV",!analyzing&&!presetBusy,async()=>await InspectWavAsync()),
+            DoButton("ImportEq","Import EQ preset",!designPreview&&!analyzing&&!presetBusy,async()=>await ImportEqAsync()),
+            DoButton("ExportEq","Export EQ preset",!designPreview&&!analyzing&&!presetBusy,async()=>await ExportEqAsync())));
+        if(pendingPresetImport is { } pending)
+        {
+            var mode=pending.Draft.Parametric?"Parametric":"Graphic";
+            var preview=pending.Draft.Preset;
+            importPanel.Children.Add(T($"Review: {preview.Name} · {mode} · {preview.Bands.Count} bands · preamp {preview.PreampDb:0.##} dB",12,Gold));
+            importPanel.Children.Add(T(string.Join(" · ",preview.Bands.Select(b=>$"{(pending.Draft.Parametric?b.Kind.ToString()+" ":"")}{b.FrequencyHz:0.##} Hz {b.GainDb:+0.##;-0.##;0} dB"+(pending.Draft.Parametric?$" Q {b.Q:0.####}":""))),11,Muted));
+            importPanel.Children.Add(T("Applying replaces this mode's current draft controls and shared preamp. Nothing changes until you choose Apply; the original JSON stays unchanged.",11,Muted));
+            importPanel.Children.Add(Wrap(Button("ApplyImportedEq","Apply imported preset",()=>{ApplyPendingPresetImport();Open("EQ");},accent:true),
+                Button("CancelImportedEq","Cancel import",()=>{CancelPendingPresetImport();Open("EQ");})));
+        }
+        else importPanel.IsVisible=false;
+        files.Children.Add(importPanel);
+        if(eqStatus is not null)files.Children.Add(Status("EqFeedback",eqStatus));
+        files.Children.Add(T("Analysis reads up to 30 seconds. A/B export uses the current EQ snapshot (even when graph bypass is on): the first 10 seconds dry, a short pause, then EQ. Mono/stereo PCM or float WAV only; no in-app playback.",11,Muted));
+        content.Children.Add(Card(files));content.Children.Add(Card(controls));Curve();
         return content;
     }
 
-    private static Control Number(string id,string title,double min,double max,double step,double val,Action<double> change)
+    private Control Number(string id,string title,double min,double max,double step,double val,Action<double> change)
     {
         var control=new NumericUpDown{Name=id,Minimum=(decimal)min,Maximum=(decimal)max,Increment=(decimal)step,
             Value=(decimal)val,MinWidth=118,HorizontalAlignment=HorizontalAlignment.Left,Background=Field,Foreground=Ink};
         AutomationProperties.SetName(control,title);
-        control.ValueChanged+=(_,_)=>{if(control.Value is decimal v)change((double)v);};
+        decimal last=(decimal)val;
+        control.ValueChanged+=(_,_)=>{if(control.Value is decimal v&&v!=last){last=v;change((double)v);}};
         return Stack(3,T(title,11,Muted),control);
     }
     private void Focus(string name)
@@ -220,28 +280,28 @@ public sealed partial class MainWindow : Window
         },Avalonia.Threading.DispatcherPriority.Input);
     }
     private static void GroupRight(Grid g,Control x){Grid.SetColumn(x,1);x.VerticalAlignment=VerticalAlignment.Center;g.Children.Add(x);}
-    private static StackPanel Page(string name,string title,string subtitle)
+    private StackPanel Page(string name,string title,string subtitle)
     {
         var p=Stack(12,T(name.ToUpperInvariant(),11,Teal,FontWeight.SemiBold),T(title,27,Ink,FontWeight.Bold),T(subtitle,13,Muted));
         p.Margin=new Thickness(20,16); return p;
     }
-    private static Border Card(Control child,IBrush? bg=null) => new() { Child=child, Background=bg??Surface,BorderBrush=Edge,
+    private Border Card(Control child,IBrush? bg=null) => new() { Child=child, Background=bg??Surface,BorderBrush=Edge,
         BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(9),Padding=new Thickness(12) };
-    private static Border Pill(string title,IBrush color)=>new(){Background=Field,Child=T(title,10,color,FontWeight.SemiBold),
+    private Border Pill(string title,IBrush color)=>new(){Background=Field,Child=T(title,10,color,FontWeight.SemiBold),
         Padding=new Thickness(7,4),CornerRadius=new CornerRadius(4),HorizontalAlignment=HorizontalAlignment.Left};
-    private static TextBlock Status(string id,string text){var t=T(text,12,Teal);t.Name=id;AutomationProperties.SetLiveSetting(t,AutomationLiveSetting.Polite);return t;}
-    private static TextBlock T(string value,double size,IBrush? color=null,FontWeight? weight=null)=>new()
+    private TextBlock Status(string id,string text){var t=T(text,12,Teal);t.Name=id;AutomationProperties.SetLiveSetting(t,AutomationLiveSetting.Polite);return t;}
+    private TextBlock T(string value,double size,IBrush? color=null,FontWeight? weight=null)=>new()
         {Text=value,FontSize=size,Foreground=color??Ink,FontWeight=weight??FontWeight.Normal,TextWrapping=TextWrapping.Wrap};
     private static Border Spacer(double h)=>new(){Height=h};
     private static StackPanel Stack(double gap,params Control[] children)
     { var s=new StackPanel{Spacing=gap};foreach(var c in children)s.Children.Add(c);return s; }
     private static WrapPanel Wrap(params Control[] children)
     {var p=new WrapPanel();foreach(var c in children){c.Margin=new Thickness(0,0,6,5);p.Children.Add(c);}return p;}
-    private static Button DoButton(string id,string title,bool enabled,Action action,bool accent=false)
+    private Button DoButton(string id,string title,bool enabled,Action action,bool accent=false)
     {var b=Button(id,title,action,accent:accent);b.IsEnabled=enabled;return b;}
-    private static Button Button(string id,object text,Action action,bool full=false,string? automation=null,bool accent=false)
+    private Button Button(string id,object text,Action action,bool full=false,string? automation=null,bool accent=false)
     {
-        var b=new Button { Name=id,Content=text,MinHeight=34,Padding=new Thickness(9,6),Background=accent?Gold:Rail,Foreground=accent?CanvasColor:Ink,
+        var b=new Button { Name=id,Content=text,MinHeight=34,Padding=new Thickness(9,6),Background=accent?AccentSurface:Rail,Foreground=accent?AccentInk:Ink,
             BorderBrush=Edge,BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(5),HorizontalAlignment=full?HorizontalAlignment.Stretch:HorizontalAlignment.Left };
         if((automation??text as string) is string label)AutomationProperties.SetName(b,label);
         b.Click+=(_,_)=>action();return b;

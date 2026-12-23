@@ -191,4 +191,97 @@ using var truncatedLater = new MemoryStream(wav.ToArray());
 using var tracked = WavReader.Open(truncatedLater, leaveOpen: true);
 truncatedLater.SetLength(wav.Length - 1);
 Throws<EndOfStreamException>(() => tracked.ReadFrames(new float[4]), "An unexpectedly changed stream is not read past EOF");
+// A/B renderer tests use synthetic tones and re-open the actual exported PCM16 WAV.
+static (AuditionComparison.Result Result,float[] Output) Audition(byte[] source,EqPreset preset)
+{
+    using var input=new MemoryStream(source);using var output=new MemoryStream();
+    var r=AuditionComparison.Render(input,output,preset);
+    output.Position=0;using var decoded=WavReader.Open(output,leaveOpen:true);
+    var samples=new float[checked((int)decoded.FrameCount*decoded.Channels)];
+    if(decoded.ReadFrames(samples)!=decoded.FrameCount)throw new Exception("Export decode incomplete");
+    return (r,samples);
+}
+static byte[] FloatSamples(IEnumerable<float> samples)=>samples.SelectMany(BitConverter.GetBytes).ToArray();
+var monoSource=Wave(3,32,1,rate,FloatSamples(Tone(1000,rate,rate,.9f)));
+var monoAB=Audition(monoSource,Make(12));
+var mr=monoAB.Result;var outputMono=monoAB.Output;
+Check(outputMono.Length==rate*2+rate/2&&mr.ExcerptFrames==rate&&mr.GapFrames==rate/2,"Mono A/B is identical duration plus half-second gap");
+Check(outputMono.AsSpan(rate,rate/2).ToArray().All(x=>x==0)&&outputMono[0]==0&&outputMono[rate-1]==0&&outputMono[rate+rate/2]==0&&outputMono[^1]==0,"Both excerpt boundaries fade and comparison gap is silent");
+Check(Near(mr.DryTrimDb,0)&&Near(mr.EqTrimDb,-12,.01)&&mr.SharedHeadroomDb<0&&mr.ModeledClipSamples>0,"Hot boost attenuates EQ and applies common peak allowance, retains pre-trim clip reporting");
+Check(Math.Abs(20*Math.Log10(mr.DryRms/mr.EqRms))<.01&&Math.Max(mr.DryPeak,mr.EqPeak)<=Math.Pow(10,-1d/20)+1e-5,"Exported PCM has matched electrical RMS and -1 dBFS sample peak ceiling");
+Check(monoSource.SequenceEqual(Wave(3,32,1,rate,FloatSamples(Tone(1000,rate,rate,.9f)))),"Input fixture bytes unchanged after rendering");
+var stereoTone=Enumerable.Range(0,rate).SelectMany(i=>new[]{.25f*(float)Math.Sin(2*Math.PI*i*100/rate),.25f*(float)Math.Sin(2*Math.PI*i*4000/rate)});
+var stereoAB=Audition(Wave(3,32,2,rate,FloatSamples(stereoTone)),Make(0,new EqBand(FilterKind.LowShelf,250,12)));
+var sr=stereoAB.Result;var sout=stereoAB.Output;
+Check(sr.Channels==2&&sout.Length==(rate*2+rate/2)*2&&sr.EqTrimDb<0,"Stereo A/B preserves channel count and attenuation-only comparison");
+double LeftRatio(int offset)=>Rms(sout.Skip(offset).Take(rate*2).Where((_,i)=>i%2==0).ToArray())/Rms(sout.Skip(offset).Take(rate*2).Where((_,i)=>i%2==1).ToArray());
+Check(LeftRatio((rate+rate/2)*2)>LeftRatio(0)*2.5,"Actual exported EQ changes bass balance without channel mixing");
+var silence=Audition(Wave(3,32,1,8000,FloatSamples(new float[800])),Make(18));
+Check(silence.Output.All(x=>x==0)&&silence.Result.DryTrimDb==0&&silence.Result.EqTrimDb==0,"Silent source remains silent with no invented RMS gain");
+var longAB=Audition(Wave(1,16,1,8000,new byte[11*8000*2]),Make());
+Check(longAB.Result.ExcerptFrames==80000&&longAB.Output.Length==164000,"Long source uses first ten seconds only");
+Throws<InvalidDataException>(()=>Audition(Wave(1,16,3,8000,new byte[6]),Make()),"Unsupported multi-channel source rejected rather than remapped");
+Throws<InvalidDataException>(()=>Audition(wav[..^1],Make()),"Truncated input rejected before producing a comparison");
+using var sameStream=new MemoryStream(monoSource);
+Throws<ArgumentException>(()=>AuditionComparison.Render(sameStream,sameStream,Make()),"Comparison never targets its input stream");
+var quiet=Audition(Wave(3,32,1,8000,FloatSamples(Tone(200,8000,800,.000001f))),Make(18));
+Check(quiet.Result.DryTrimDb==0&&quiet.Result.EqTrimDb==0&&quiet.Output.All(float.IsFinite),"Near-silence never creates automatic gain and stays finite");
+var lowerRate=Audition(Wave(3,32,1,8000,FloatSamples(Tone(200,8000,800,.2f))),Make(0,new EqBand(FilterKind.Peak,19000,15)));
+Check(lowerRate.Result.SkippedBands==1&&Near(lowerRate.Result.DryRms,lowerRate.Result.EqRms),"High EQ bands are skipped honestly at lower sample rates");
+var extremeAB=Audition(Wave(3,32,2,192000,FloatSamples(Enumerable.Range(0,96000).SelectMany(i=>new[]{.8f*(float)Math.Sin(i/4d),.2f*(float)Math.Sin(i/7d)}))),
+    Make(24,Enumerable.Repeat(new EqBand(FilterKind.Peak,7000,18,12),EqLimits.MaxBands).ToArray()));
+Check(extremeAB.Output.All(float.IsFinite)&&Math.Max(extremeAB.Result.DryPeak,extremeAB.Result.EqPeak)<=Math.Pow(10,-1d/20)+1e-5,"Maximum active-band count with extreme gain and high-rate stereo remains bounded");
+using var canceledSource=new MemoryStream(monoSource);
+using var canceledOutput=new MemoryStream();
+using var cancellation=new CancellationTokenSource();cancellation.Cancel();
+Throws<OperationCanceledException>(()=>AuditionComparison.Render(canceledSource,canceledOutput,Make(),cancellation.Token),"Pre-canceled renderer creates no PCM output");
+Check(canceledOutput.Length==0,"Canceled renderer never writes a WAV header");
+using var interruptedSource=new MemoryStream(monoSource);
+using var midCancel=new CancellationTokenSource();
+using var interruptedOutput=new CancelOnWrite(midCancel);
+Throws<OperationCanceledException>(()=>AuditionComparison.Render(interruptedSource,interruptedOutput,Make(),midCancel.Token),"Cancellation during destination write stops the renderer");
+Check(interruptedOutput.Length>44&&interruptedOutput.Length<rate*2*2+rate,"Interrupted renderer does not complete the comparison");
+Console.WriteLine($"A/B mono RMS A/B {20*Math.Log10(mr.DryRms):F3}/{20*Math.Log10(mr.EqRms):F3} dBFS; peak {20*Math.Log10(mr.DryPeak):F3}/{20*Math.Log10(mr.EqPeak):F3} dBFS, original modeled clips {mr.ModeledClipSamples}");
+Console.WriteLine($"A/B stereo RMS A/B {20*Math.Log10(sr.DryRms):F3}/{20*Math.Log10(sr.EqRms):F3} dBFS; L/R ratio A/B {LeftRatio(0):F3}/{LeftRatio((rate+rate/2)*2):F3}");
+var namedGraphic=GraphicEq.Create("Night listening",new[]{-1d,0.5,0,1,2,-1,0.25,0,0,-2},-6);
+var namedParam=new EqPreset("Dialogue", -3.25,[new(FilterKind.LowShelf,91.3,2.75,.707),new(FilterKind.Peak,1001.25,-4.25,1.2345),new(FilterKind.HighShelf,8200,1.5,2.1)]);
+static EqPreset Roundtrip(EqPreset preset)
+{
+    using var json=new MemoryStream();
+    PresetJson.Write(json,preset);json.Position=0;return PresetJson.Read(json);
+}
+foreach(var p in new[]{namedGraphic,namedParam})
+{
+    var draft=EditorPreset.Validate(Roundtrip(p));
+    Check(draft.Parametric==(p==namedParam)&&draft.Preset.Name==p.Name&&draft.Preset.PreampDb==p.PreampDb&&draft.Preset.Bands.SequenceEqual(p.Bands),
+        $"Named {p.Name} preset retains every field through strict JSON/editor validation");
+}
+foreach(var p in new[]{
+    namedGraphic with{PreampDb=7},
+    namedGraphic with{Bands=namedGraphic.Bands.Select((b,i)=>i==0?b with{GainDb=13}:b).ToArray()},
+    namedGraphic with{Bands=namedGraphic.Bands.Select((b,i)=>i==0?b with{FrequencyHz=30}:b).ToArray()},
+    namedGraphic with{Bands=namedGraphic.Bands.Select((b,i)=>i==0?b with{Q=1}:b).ToArray()},
+    namedParam with{Bands=namedParam.Bands.Reverse().ToArray()},
+    namedParam with{Bands=namedParam.Bands.Select((b,i)=>i==1?b with{Q=11}:b).ToArray()},
+    namedParam with{Bands=namedParam.Bands.Append(new(FilterKind.Notch,400,0)).ToArray()},
+    Make(0,new EqBand(FilterKind.LowPass,1000,0))})
+    Throws<InvalidDataException>(()=>EditorPreset.Validate(Roundtrip(p)),"Valid portable but nonrepresentable preset rejected without simplification");
+var mutableImport=namedParam.Bands.ToList();
+var immutableReview=EditorPreset.Validate(namedParam with{Bands=mutableImport});mutableImport.Clear();
+Check(immutableReview.Preset.Bands.Count==3,"Validated import review snapshots mutable caller data");
 Console.WriteLine($"{checks} deterministic, device-free checks passed.");
+
+
+sealed class CancelOnWrite(CancellationTokenSource cancellation):MemoryStream
+{
+    public override void Write(ReadOnlySpan<byte> buffer)
+    {
+        base.Write(buffer);
+        if(Length>=512)cancellation.Cancel();
+    }
+    public override void Write(byte[] buffer,int offset,int count)
+    {
+        base.Write(buffer,offset,count);
+        if(Length>=512)cancellation.Cancel();
+    }
+}

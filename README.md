@@ -16,9 +16,11 @@ It does not change your default endpoint or apply scene levels automatically.
   Windows Sound Settings explicitly when you want to change a route.
 - **Scenes:** build an in-memory list of exact level and mute targets, then review
   the proposed differences. Offline or ambiguous targets stop the preview.
+- **Appearance:** customize colors, typography, and optional bundled art; Save and Discard are explicit. Preferences sit outside the portable runtime.
+- **Updates:** optional, manual read-only checks against the exact official public repository; no downloaded or installed updates.
 - **EQ:** edit graphic or parametric settings, inspect a DSP-based response curve,
   estimate sample peaks and clipping from a chosen WAV without playing it, and
-  export an EQ preset. This is offline analysis, not live system EQ.
+  import or export a named EQ preset (only exact graphic or three-band parametric editor shapes; review before applying), or export an offline dry/pause/EQ audition WAV (up to ten seconds, mono/stereo). A/B uses attenuation-only electrical RMS comparison plus shared sample-peak headroom; not LUFS, true-peak limiting, live playback or system EQ.
 
 AudioSnap doesn't install a service or driver, change startup settings, capture
 the microphone, or send device information or media anywhere. It doesn't

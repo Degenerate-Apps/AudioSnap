@@ -27,7 +27,7 @@ try {
     }
     Invoke-Dotnet @('build',$ui,'-m:1','-c','Release','--no-restore')
     Invoke-Dotnet @('run','--project',$ui,'-c','Release','--no-build','--no-restore')
-    foreach ($project in @('tests/AudioSnap.CoreChecks/AudioSnap.CoreChecks.csproj','tests/AudioSnap.Dsp.Tests/AudioSnap.Dsp.Tests.csproj','tests/AudioSnap.NativeReadChecks/AudioSnap.NativeReadChecks.csproj')) {
+    foreach ($project in @('tests/AudioSnap.CoreChecks/AudioSnap.CoreChecks.csproj','tests/AudioSnap.Dsp.Tests/AudioSnap.Dsp.Tests.csproj','tests/AudioSnap.NativeReadChecks/AudioSnap.NativeReadChecks.csproj','tests/AudioSnap.UpdateChecks/AudioSnap.UpdateChecks.csproj')) {
         Invoke-Dotnet @('build',$project,'-m:1','-c','Release','-p:NuGetAudit=true','-p:NuGetAuditMode=all','-p:WarningsAsErrors=NU1900%3BNU1901%3BNU1902%3BNU1903%3BNU1904%3BNU1905')
         Invoke-Dotnet @('run','--project',$project,'-c','Release','--no-build','--no-restore')
     }

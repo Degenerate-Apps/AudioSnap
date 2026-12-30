@@ -1,3 +1,5 @@
+![AudioSnap cover: Patch wearing gold headphones, Good sound. Bad decisions.](docs/images/audiosnap-cover.jpg)
+
 # AudioSnap
 **A Windows audio control room from Degenerate Apps.**
 
@@ -8,6 +10,12 @@ It does not change your default endpoint or apply scene levels automatically.
 ![AudioSnap Devices view using two synthetic endpoints](docs/images/device-inventory-fixture.png)
 
 *Rendered from the app with synthetic devices; no real hardware information is shown.*
+
+## A look inside
+
+![AudioSnap parametric EQ design preview with sample data and no audio playback](docs/images/eq-preview.png)
+
+*Sample-mode app rendering: EQ draft controls and response curve. No real audio hardware is connected and no playback occurs.*
 
 ## What's in the preview
 
@@ -28,6 +36,8 @@ integrate with DegenHub. Opening Windows Sound Settings hands control back to Wi
 Scene drafts aren't saved across sessions in this preview.
 
 ## Try it
+
+[**Download the v0.1.1 portable preview**](https://github.com/Degenerate-Apps/AudioSnap/releases/tag/v0.1.1) · Windows 11 x64 · Prerelease
 
 Requires Windows 11 x64. Extract the portable release ZIP to a normal folder and
 start `AudioSnap.exe`. Keep the accompanying files next to the executable.
